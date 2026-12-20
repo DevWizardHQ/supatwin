@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail; trap 'echo "FAILED at line $LINENO: $BASH_COMMAND" >&2' ERR
 cd "$(dirname "$0")/.."
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE PGDATABASE PGOPTIONS PGPASSWORD
 export PGHOST=$(mktemp -d /tmp/twin.XXXXXXXX) PGPORT=55123 PGUSER=review
@@ -85,6 +85,17 @@ if ./supatwin > "$HOME/output" 2>&1; then exit 1; fi
 grep -q 'test failure' "$SUPATWIN_DUMPS"/*/run_*
 test "$(sql dst "SELECT to_regclass('sentinel'),id FROM auth.users")" = 'sentinel|42'
 sql dst 'DROP EVENT TRIGGER stop_create'
+hold() { PGAPPNAME=blocker psql -X -q -d dst -c "$1" >/dev/null 2>&1 & sleep 1; }
+release() { sql dst "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'blocker'" >/dev/null; wait || :; }
+hold 'SELECT pg_advisory_lock(7365727061747769), pg_sleep(30)'
+if ./supatwin > "$HOME/output" 2>&1; then exit 1; fi
+grep -q 'Another SupaTwin clone is running' "$SUPATWIN_DUMPS"/*/run_*
+release
+hold 'BEGIN; LOCK TABLE sentinel; SELECT pg_sleep(30)'
+if ./supatwin > "$HOME/output" 2>&1; then exit 1; fi
+grep -q '| blocker |' "$SUPATWIN_DUMPS"/*/run_*
+release
+test "$(sql dst "SELECT to_regclass('sentinel'),id FROM auth.users")" = 'sentinel|42'
 python3 tests/cancel.py
 test "$(sql dst "SELECT to_regclass('sentinel'),id FROM auth.users")" = 'sentinel|42'
-echo "PostgreSQL clone, reimport, policy, grant, rollback and cancellation checks passed"
+echo "PostgreSQL clone, reimport, policy, grant, rollback, lock and cancellation checks passed"

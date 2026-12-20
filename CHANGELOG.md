@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1
+
+- Refuse a second clone into the same target while one is still running, instead of failing on a lock timeout.
+- When the reset times out on a lock, list the sessions holding locks on the target.
+- Truncate empty Auth and Storage tables that reference restored tables, such as `storage.iceberg_namespaces`, and refuse a nonempty one.
+
 ## 0.2.0
 
 - Check for stable releases, install a verified CLI and roll back one version offline.

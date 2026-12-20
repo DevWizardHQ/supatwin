@@ -15,7 +15,7 @@ fi
 DUMP_ROOT=${SUPATWIN_DUMPS:-$DUMP_ROOT}
 CONN_ROOT="$config/connections"
 
-VERSION=0.2.0
+VERSION=0.2.1
 releases=https://github.com/DevWizardHQ/supatwin/releases
 installed="$HOME/.local/bin/supatwin"
 mode=ask
@@ -627,6 +627,7 @@ run_step() {
   fi
 }
 
+CLONE_LOCK_KEY=7365727061747769
 MANAGED_SCHEMAS="auth storage realtime _realtime extensions graphql graphql_public vault pgsodium pgsodium_masks pgbouncer net supabase_functions supabase_migrations cron pgtle _analytics _supavisor pgmq repack topology tiger tiger_data dbdev information_schema"
 SKIP_MANAGED_TABLES="schema_migrations migrations buckets_vectors vector_indexes"
 
@@ -796,7 +797,6 @@ build_reset() {
   [[ "$managed_tables" =~ ^\{[a-zA-Z0-9_.,]*\}$ ]] || { echo "Unsupported managed identifier"; return 1; }
   cat > "$TMP/reset.sql" <<SQL
 \\echo Resetting application schemas
-SET LOCAL lock_timeout = '15s';
 DO \$\$
 DECLARE
   s text;
@@ -870,8 +870,30 @@ END $$;
 \echo Restoring application schema, data and grants
 SQL
 }
+build_guard() {
+  cat > "$TMP/guard.sql" <<SQL
+SET LOCAL lock_timeout = '15s';
+DO \$\$ BEGIN
+  IF NOT pg_try_advisory_xact_lock($CLONE_LOCK_KEY) THEN
+    RAISE EXCEPTION 'Another SupaTwin clone is running against this target. Wait for it to finish, then retry.';
+  END IF;
+END \$\$;
+SQL
+}
+report_lock_holders() {
+  echo "Sessions holding locks on the target (pid | user | app | state | open for):"
+  target -Atq -F ' | ' -c "SELECT DISTINCT a.pid, a.usename, coalesce(nullif(a.application_name, ''), '-'), a.state, date_trunc('second', now() - a.xact_start)
+      FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+     WHERE l.granted AND l.relation IS NOT NULL AND a.pid <> pg_backend_pid()
+       AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+     ORDER BY 1 LIMIT 8" || true
+  echo "Wait for these sessions to finish or stop them, then retry."
+}
 apply_clone() {
-  target -q -1 -f "$TMP/roles.sql" -f "$TMP/reset.sql" -f "$TMP/managed.sql" -f "$TMP/before-app.sql" -f "$TMP/app.sql" -f "$TMP/sequences.sql" -c "SELECT 'Ready to commit' AS progress"
+  build_guard
+  target -q -1 -f "$TMP/guard.sql" -f "$TMP/roles.sql" -f "$TMP/reset.sql" -f "$TMP/managed.sql" -f "$TMP/before-app.sql" -f "$TMP/app.sql" -f "$TMP/sequences.sql" -c "SELECT 'Ready to commit' AS progress" && return
+  if grep -q 'lock timeout' "$step_log"; then report_lock_holders; fi
+  return 1
 }
 
 header "Cloning $SRC_NAME → $DST_NAME"
