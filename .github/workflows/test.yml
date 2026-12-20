@@ -28,7 +28,7 @@ jobs:
         shell: pwsh
         run: |
           $env:HOME = $HOME
-          @("y", "", "y") | powershell.exe -NoProfile -File .\install.ps1
+          @("y", "", "y") | powershell.exe -NoProfile -Command "Get-Content -Raw ./get.ps1 | Invoke-Expression"
           if ($LASTEXITCODE -ne 0) { throw 'PowerShell install failed' }
           & "$HOME\.local\bin\supatwin.cmd" doctor
           if ($LASTEXITCODE -ne 0) { throw 'Doctor failed' }
