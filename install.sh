@@ -130,6 +130,11 @@ bash ./supatwin configure
 bash ./supatwin doctor
 tmp=$(mktemp "$bin/.supatwin.XXXXXX")
 install -m 755 ./supatwin "$tmp"
+if [ -f "$bin/supatwin" ] && ! cmp -s "$tmp" "$bin/supatwin"; then
+  previous=$(mktemp "$bin/.previous.XXXXXX")
+  install -m 755 "$bin/supatwin" "$previous"
+  mv -f "$previous" "$bin/supatwin.previous"
+fi
 mv -f "$tmp" "$bin/supatwin"
 case ":$PATH:" in
   *":$bin:"*) ;;

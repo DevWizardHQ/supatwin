@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0
+
+- Check for stable releases, install a verified CLI and roll back one version offline.
+- Choose daily prompts, automatic updates or manual checks only.
+- Keep the previous command when reinstalling a different version.
+
 ## 0.1.1
 
 - Skip unavailable PostgreSQL wrappers and use the first working executable for each client during installation and cloning.
