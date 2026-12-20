@@ -21,12 +21,18 @@ sql src 'CREATE ROLE reader_a; CREATE ROLE "reader b";
   CREATE SCHEMA auth; CREATE TABLE auth.users(id serial, extra text);
   INSERT INTO auth.users(extra) VALUES ($$original$$);
   CREATE SCHEMA storage; CREATE TABLE storage.buckets(id int); INSERT INTO storage.buckets VALUES(99);
+  CREATE TABLE storage.buckets_analytics(id int PRIMARY KEY);
+  INSERT INTO storage.buckets_analytics VALUES(17);
   CREATE TABLE storage.new_feature(id int);
   CREATE TABLE demo(id int); INSERT INTO demo VALUES(123);
   CREATE POLICY sample ON demo TO reader_a, "reader b" USING (true) WITH CHECK (true);
   GRANT SELECT ON demo TO reader_a;'
 sql dst 'CREATE SCHEMA auth; CREATE TABLE auth.users(id serial);
-  CREATE SCHEMA storage; CREATE TABLE storage.buckets(id int); CREATE TABLE old(id int);'
+  CREATE SCHEMA storage; CREATE TABLE storage.buckets(id int); CREATE TABLE old(id int);
+  CREATE TABLE storage.buckets_analytics(id int PRIMARY KEY);
+  CREATE TABLE storage.iceberg_namespaces(id int PRIMARY KEY, bucket int REFERENCES storage.buckets_analytics);
+  CREATE TABLE storage.iceberg_tables(id int REFERENCES storage.iceberg_namespaces);
+  CREATE TABLE storage.unrelated(id int); INSERT INTO storage.unrelated VALUES(12);'
 mkdir "$HOME/mock"
 cat > "$HOME/mock/gum" <<'MOCK'
 #!/usr/bin/env bash
@@ -57,11 +63,18 @@ test "$(sql dst "SELECT to_regclass('old') IS NULL, demo.id, users.id, buckets.i
 grep -F 'column(s) extra' "$SUPATWIN_DUMPS"/*/run_*
 grep -F 'skipped: storage.new_feature' "$SUPATWIN_DUMPS"/*/run_*
 test "$(sql dst 'SELECT last_value FROM auth.users_id_seq')" = 1
+test "$(sql dst 'SELECT id FROM storage.buckets_analytics')" = 17
+test "$(sql dst 'SELECT id FROM storage.unrelated')" = 12
 dropdb src
 sql dst 'DROP TABLE demo; DROP ROLE reader_a, "reader b"; CREATE TABLE sentinel(id int);'
 export MODE=existing
 mkdir "$SUPATWIN_DUMPS/incomplete"
 touch "$SUPATWIN_DUMPS/incomplete/db.dump.part"
+sql dst 'INSERT INTO storage.iceberg_namespaces VALUES (4,17)'
+if ./supatwin > "$HOME/output" 2>&1; then exit 1; fi
+grep -q 'Refusing to truncate nonempty target-only table storage.iceberg_namespaces' "$SUPATWIN_DUMPS"/*/run_*
+test "$(sql dst "SELECT to_regclass('sentinel'),id FROM storage.iceberg_namespaces")" = 'sentinel|4'
+sql dst 'DELETE FROM storage.iceberg_namespaces'
 ./supatwin > "$HOME/output" 2>&1
 test "$(sql dst "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'reader%' AND NOT rolcanlogin")" = 2
 test "$(sql dst "SELECT has_table_privilege('reader_a','demo','SELECT'),has_table_privilege('reader_a','demo','TRUNCATE')")" = 't|f'
