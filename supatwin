@@ -35,7 +35,7 @@ configure() {
 }
 
 case "${1:-}" in
-  --version|-V) echo "SupaTwin 0.1.0"; exit ;;
+  --version|-V) echo "SupaTwin 0.1.1"; exit ;;
   configure) configure; exit ;;
   -h|--help|help)
     printf '%s\n' "SupaTwin · Clone Supabase Postgres databases" \
