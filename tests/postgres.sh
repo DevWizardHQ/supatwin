@@ -85,6 +85,16 @@ if ./supatwin > "$HOME/output" 2>&1; then exit 1; fi
 grep -q 'test failure' "$SUPATWIN_DUMPS"/*/run_*
 test "$(sql dst "SELECT to_regclass('sentinel'),id FROM auth.users")" = 'sentinel|42'
 sql dst 'DROP EVENT TRIGGER stop_create'
+hold() { PGAPPNAME=blocker psql -X -q -d dst -c "$1" >/dev/null 2>&1 & sleep 1; }
+hold 'SELECT pg_advisory_lock(7365727061747769), pg_sleep(30)'
+if ./supatwin > "$HOME/output" 2>&1; then exit 1; fi
+grep -q 'Another SupaTwin clone is running' "$SUPATWIN_DUMPS"/*/run_*
+kill %1; wait %1 || :
+hold 'BEGIN; LOCK TABLE sentinel; SELECT pg_sleep(30)'
+if ./supatwin > "$HOME/output" 2>&1; then exit 1; fi
+grep -q '| blocker |' "$SUPATWIN_DUMPS"/*/run_*
+kill %1; wait %1 || :
+test "$(sql dst "SELECT to_regclass('sentinel'),id FROM auth.users")" = 'sentinel|42'
 python3 tests/cancel.py
 test "$(sql dst "SELECT to_regclass('sentinel'),id FROM auth.users")" = 'sentinel|42'
-echo "PostgreSQL clone, reimport, policy, grant, rollback and cancellation checks passed"
+echo "PostgreSQL clone, reimport, policy, grant, rollback, lock and cancellation checks passed"
