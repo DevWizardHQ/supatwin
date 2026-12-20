@@ -2,9 +2,9 @@
 (
   set -euo pipefail
   umask 077
-  version=0.1.1
-  commit=22066ddb8a40c8673e647f35981dd756becfa7c8
-  digest=91db7b4eb4cb57ec1b96a4124efe6229f286954899a9a1ad28df9fe8a4d14954
+  version=0.2.0
+  commit=8140b092a92d6e9bbe561ea8f770be3e28400081
+  digest=27e13fed9b3ecd082b2c08daf3a8abe2fc087e0503075b311ce481cdd903b626
   repo=https://github.com/DevWizardHQ/supatwin
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT
