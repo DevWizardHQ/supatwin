@@ -10,28 +10,27 @@
 > [!WARNING]
 > **The target is reset.** Use a separate, disposable target. Back up the target first. A successful clone removes target-only application schemas and data. Treat dumps as sensitive executable input and use only trusted archives.
 
-## Install
+## Install with one command
 
-Download the [latest release](https://github.com/DevWizardHQ/supatwin/releases/latest), extract it, and open a terminal in the extracted folder. Or clone the repository.
-
-```sh
-git clone https://github.com/DevWizardHQ/supatwin.git
-cd supatwin
-```
+Run the command for your terminal. The [Bash installer](get.sh) and [PowerShell installer](get.ps1) clone the pinned release into a temporary directory, verify its commit and remove the temporary files afterward. Without Git, they download a checksum-verified release archive. Review the linked scripts before running remote code.
 
 ### macOS, Linux, WSL 2 and Git Bash
 
 ```sh
-bash install.sh
+bash -c "$(curl -fsSL https://devwizardhq.github.io/supatwin/get.sh)"
 ```
 
 ### Windows PowerShell
 
-On x64 Windows, run the following in a regular PowerShell window. The installer can use WinGet to install Git for Windows. It adds a launcher for PowerShell and CMD. If your execution policy blocks downloaded scripts, review the files and use Git Bash instead.
-
 ```powershell
-.\install.ps1
+irm https://devwizardhq.github.io/supatwin/get.ps1 | iex
 ```
+
+On x64 Windows the installer can use WinGet to install Git for Windows. It adds a launcher for PowerShell and CMD.
+
+### Manual installation
+
+Download the [latest release](https://github.com/DevWizardHQ/supatwin/releases/latest), extract it and run `bash install.sh` or `.\install.ps1` from the extracted folder. Use Git Bash if your PowerShell policy blocks scripts.
 
 For WSL 2, run the Linux installer inside your distribution. Keep your Linux and Windows installations separate.
 

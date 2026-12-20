@@ -22,3 +22,7 @@ Installer tests use a temporary home. Set TEST_AUTO_INSTALL=1 only on a disposab
 - Use a Conventional Commit title and open a focused pull request against main. Wait for CI before merging.
 
 See [security reporting](SECURITY.md) for sensitive findings.
+
+## Updating the one-command installers
+
+Use the exact version tag as the entire GitHub release title (e.g. `v0.1.0`). Put release notes in the body. Publish and verify the release first. Update the version, full commit and archive SHA-256 in both `get.sh` and `get.ps1` together with the expected version in `tests/install.sh`. The Bash fallback uses the tar.gz asset and PowerShell uses the ZIP. Installer tests require network access to the public release.
