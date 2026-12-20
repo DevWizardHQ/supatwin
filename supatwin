@@ -1,0 +1,729 @@
+#!/usr/bin/env bash
+# SupaTwin CLI
+set -euo pipefail
+umask 077
+config="${XDG_CONFIG_HOME:-$HOME/.config}/supatwin"
+tools="$HOME/.local/share/supatwin"
+export PATH="$tools/bin:$tools/pgsql/bin:$PATH"
+for prefix in /opt/homebrew /usr/local; do
+  PATH="$PATH:$prefix/opt/libpq/bin:$prefix/bin"
+done
+DUMP_ROOT="$HOME/SupaTwin/dumps"
+if [ -f "$config/dumps" ]; then
+  IFS= read -r DUMP_ROOT < "$config/dumps"
+fi
+DUMP_ROOT=${SUPATWIN_DUMPS:-$DUMP_ROOT}
+CONN_ROOT="$config/connections"
+
+configure() {
+  local answer tmp
+  printf 'Folder for Supabase dumps [%s]: ' "$DUMP_ROOT"
+  IFS= read -r answer || exit 130
+  answer=${answer:-$DUMP_ROOT}
+  case "$answer" in
+    '~/'*) answer="$HOME/${answer:2}" ;;
+    [A-Za-z]:[\\/]*) answer=$(cygpath -u "$answer") ;;
+  esac
+  [[ "$answer" = /* && "$answer" != *'|'* ]] || { echo 'Enter an absolute folder without |.' >&2; exit 1; }
+  mkdir -p "$answer" "$config"
+  [ -w "$answer" ] || { echo 'Cannot write to this folder.' >&2; exit 1; }
+  tmp=$(mktemp "$config/.dumps.XXXXXX")
+  printf '%s\n' "$answer" > "$tmp"
+  mv -f "$tmp" "$config/dumps"
+  echo "Dumps: $answer"
+}
+
+case "${1:-}" in
+  --version|-V) echo "SupaTwin 0.1.0"; exit ;;
+  configure) configure; exit ;;
+  -h|--help|help)
+    printf '%s\n' "SupaTwin · Clone Supabase Postgres databases" \
+      "  supatwin            Take a new dump or restore a trusted archive" \
+      "  supatwin configure  Choose a dumps folder" \
+      "  supatwin doctor     Check tools and paths without connecting" \
+      "Dumps: $DUMP_ROOT"
+    exit ;;
+  doctor|'') ;;
+  *) echo 'Run supatwin --help for usage.' >&2; exit 2 ;;
+esac
+for tool in gum psql pg_dump pg_restore; do
+  command -v "$tool" >/dev/null || { echo "Missing $tool. Run install.sh again." >&2; exit 1; }
+  if [ "${1:-}" = doctor ]; then "$tool" --version; fi
+done
+if [ "${1:-}" = doctor ]; then
+  printf 'Profiles: %s\nDumps: %s\n' "$CONN_ROOT" "$DUMP_ROOT"
+  [ -d "$DUMP_ROOT" ] && [ -w "$DUMP_ROOT" ] || { echo 'Run supatwin configure.' >&2; exit 1; }
+  exit 0
+fi
+unset PGHOSTADDR PGSERVICE PGSERVICEFILE
+mkdir -p "$CONN_ROOT/source" "$CONN_ROOT/target"
+chmod -R go-rwx "$CONN_ROOT"
+
+ACCENT=212
+MUTED=244
+DANGER=196
+OK=42
+
+#############################################
+# UI HELPERS
+#############################################
+
+header() {
+  clear
+  gum style --border rounded --border-foreground "$ACCENT" --padding "0 2" --width 60 \
+    "$(gum style --bold --foreground "$ACCENT" '🗄  SupaTwin')" \
+    "$(gum style --foreground "$MUTED" "$1")"
+  echo
+}
+
+info()  { gum style --foreground "$MUTED" "  $*"; }
+ok()    { gum style --foreground "$OK" "  ✔ $*"; }
+warn()  { gum style --foreground "$DANGER" "  ✖ $*"; }
+pause() { sleep 1; }
+
+describe() { printf '%s@%s:%s/%s' "$C_USER" "$C_HOST" "$C_PORT" "$C_DB"; }
+
+ask() {
+  local label=$1 value=${2:-} result
+  while true; do
+    result=$(gum input --header "$label" --value "$value" --placeholder "$label" --width 60) || return 1
+    [ -n "$result" ] && { printf '%s' "$result"; return 0; }
+    warn "$label is required" >&2
+  done
+}
+
+#############################################
+# CONNECTION STORAGE
+#############################################
+
+saved_names() {
+  local f
+  for f in "$CONN_DIR"/*.conf; do
+    [ -e "$f" ] && basename "$f" .conf
+  done
+  return 0
+}
+
+save_connection() {
+  local file="$CONN_DIR/$1.conf"
+  local tmp
+  tmp=$(mktemp "$CONN_DIR/.profile.XXXXXX") || return 1
+  printf '%s\n' "$C_HOST" "$C_PORT" "$C_DB" "$C_USER" "$C_PASSWORD" > "$tmp" &&
+    mv -f "$tmp" "$file"
+}
+
+load_connection() {
+  [[ "$1" =~ ^[A-Za-z0-9_-]+$ ]] || return 1
+  {
+    IFS= read -r C_HOST && IFS= read -r C_PORT && IFS= read -r C_DB &&
+      IFS= read -r C_USER && IFS= read -r C_PASSWORD
+  } < "$CONN_DIR/$1.conf" || return 1
+  C_NAME=$1
+}
+
+#############################################
+# CONNECTION SCREENS
+#############################################
+
+pick_saved() {
+  local title=$1 n options=() choice
+  while IFS= read -r n; do
+    load_connection "$n" || continue
+    options+=("$(printf '%-18s %s' "$n" "$(describe)")|$n")
+  done < <(saved_names)
+  if [ ${#options[@]} -eq 0 ]; then
+    warn "No saved connections yet"
+    pause
+    return 1
+  fi
+  choice=$(gum choose --header "$title" --label-delimiter "|" \
+    --cursor.foreground "$ACCENT" --header.foreground "$ACCENT" "${options[@]}") || return 1
+  load_connection "$choice"
+}
+
+form() {
+  C_HOST=$(ask "Host" "${C_HOST:-}") || return 1
+  C_PORT=$(ask "Port" "${C_PORT:-5432}") || return 1
+  C_DB=$(ask "Database" "${C_DB:-postgres}") || return 1
+  C_USER=$(ask "DB user" "${C_USER:-}") || return 1
+}
+
+enter_new() {
+  local step=$1 name
+  header "$step · New connection"
+  C_HOST="" C_PORT="" C_DB="" C_USER="" C_PASSWORD=""
+  form || return 1
+  while [ -z "$C_PASSWORD" ]; do
+    C_PASSWORD=$(gum input --password --header "Password" --placeholder "Password" --width 60) || return 1
+    [ -n "$C_PASSWORD" ] || warn "Password is required"
+  done
+
+  local choice
+  choice=$(gum choose --header "Save $(describe)?" --label-delimiter "|" \
+    --cursor.foreground "$ACCENT" --header.foreground "$ACCENT" \
+    "💾 Save for next time|save" "⏳ Use once (forgotten after run)|temp") || return 1
+
+  if [ "$choice" = temp ]; then
+    C_NAME="temp"
+    return 0
+  fi
+
+  while true; do
+    name=$(ask "Connection name (letters, numbers, - or _)") || return 1
+    if [[ ! "$name" =~ ^[A-Za-z0-9_-]+$ ]]; then
+      warn "Use only letters, numbers, - or _"
+    elif [ -e "$CONN_DIR/$name.conf" ]; then
+      warn "'$name' already exists"
+    else
+      break
+    fi
+  done
+  save_connection "$name" || { warn "Save failed"; pause; return 1; }
+  C_NAME=$name
+  ok "Saved as '$name'"
+  pause
+}
+
+edit_saved() {
+  local step=$1 new_password
+  header "$step · Edit connection"
+  pick_saved "Which connection to edit?" || return 0
+  header "$step · Editing '$C_NAME'"
+  form || return 0
+  new_password=$(gum input --password --header "Password (leave empty to keep current)" \
+    --placeholder "unchanged" --width 60) || return 0
+  [ -n "$new_password" ] && C_PASSWORD=$new_password
+  save_connection "$C_NAME" || { warn "Update failed"; pause; return 1; }
+  ok "Updated '$C_NAME'"
+  pause
+}
+
+delete_saved() {
+  local step=$1
+  header "$step · Delete connection"
+  pick_saved "Which connection to delete?" || return 0
+  if gum confirm --default=false --prompt.foreground "$DANGER" "Delete '$C_NAME' ($(describe))?"; then
+    rm -f "$CONN_DIR/$C_NAME.conf"
+    ok "Deleted '$C_NAME'"
+  else
+    info "Kept '$C_NAME'"
+  fi
+  pause
+}
+
+choose_connection() {
+  local step=$1 choice
+  CONN_DIR="$CONN_ROOT/$2"
+  while true; do
+    header "$step"
+    choice=$(gum choose --header "Pick a connection" --label-delimiter "|" \
+      --cursor.foreground "$ACCENT" --header.foreground "$ACCENT" \
+      "📂 Use saved connection|use" \
+      "➕ Enter new connection|new" \
+      "✏️  Edit saved connection|edit" \
+      "🗑  Delete saved connection|delete" \
+      "🚪 Quit|quit") || exit 130
+    case "$choice" in
+      use)    header "$step"; pick_saved "Choose a saved connection" && return 0 ;;
+      new)    enter_new "$step" && return 0 ;;
+      edit)   edit_saved "$step" ;;
+      delete) delete_saved "$step" ;;
+      quit)   exit 0 ;;
+    esac
+  done
+}
+
+#############################################
+# CHOOSE SOURCE AND TARGET
+#############################################
+
+pick_dump_dir() {
+  local d options=() size
+  while IFS= read -r d; do
+    [ -f "$d/db.dump" ] || continue
+    size=$(du -h "$d/db.dump" | cut -f1 | tr -d ' ')
+    options+=("$(printf '%-44s %6s' "$(basename "$d")" "$size")|$d")
+  done < <(ls -1td "$DUMP_ROOT"/*/db.dump 2>/dev/null | sed 's#/db.dump$##')
+  if [ ${#options[@]} -eq 0 ]; then
+    warn "No dumps in $DUMP_ROOT"
+    pause
+    return 1
+  fi
+  RUN_DIR=$(gum choose --header "Choose a dump to import" --label-delimiter "|" \
+    --cursor.foreground "$ACCENT" --header.foreground "$ACCENT" "${options[@]}") || return 1
+  pg_restore -l "$RUN_DIR/db.dump" > /dev/null 2>&1 || { warn "$(basename "$RUN_DIR") is not a readable dump"; pause; return 1; }
+}
+
+DUMP_MODE=""
+while [ -z "$DUMP_MODE" ]; do
+  header "Step 1 of 3 · Source (copy FROM)"
+  DUMP_MODE=$(gum choose --header "New dump or existing one?" --label-delimiter "|" \
+    --cursor.foreground "$ACCENT" --header.foreground "$ACCENT" \
+    "🆕 Take a new dump from a source database|new" \
+    "📦 Import an existing dump|existing" \
+    "🚪 Quit|quit") || exit 130
+  [ "$DUMP_MODE" = quit ] && exit 0
+  if [ "$DUMP_MODE" = existing ]; then
+    header "Step 1 of 3 · Existing dump"
+    pick_dump_dir || DUMP_MODE=""
+  fi
+done
+
+if [ "$DUMP_MODE" = new ]; then
+  choose_connection "Step 1 of 3 · Source (copy FROM)" source
+  SRC_NAME=$C_NAME SRC_HOST=$C_HOST SRC_PORT=$C_PORT SRC_DB=$C_DB SRC_USER=$C_USER SRC_PASSWORD=$C_PASSWORD
+  SRC_DESC=$(describe)
+  while true; do
+    DUMP_LABEL=$(ask "Dump label (letters, numbers, - or _)" "$SRC_NAME") || exit 130
+    [[ "$DUMP_LABEL" =~ ^[A-Za-z0-9_-]+$ ]] && break
+    warn "Use only letters, numbers, - or _"
+  done
+else
+  SRC_NAME=$(basename "$RUN_DIR")
+  SRC_DESC="dump: $RUN_DIR"
+fi
+
+choose_connection "Step 2 of 3 · Target (copy INTO)" target
+DST_NAME=$C_NAME DST_HOST=$C_HOST DST_PORT=$C_PORT DST_DB=$C_DB DST_USER=$C_USER DST_PASSWORD=$C_PASSWORD
+DST_DESC=$(describe)
+
+
+validate_endpoint() {
+  [[ $1 != *,* && $1 != *"|"* && $2 =~ ^[0-9]{1,5}$ && $3 != *=* && $3 != *://* ]] &&
+    (( 10#$2 >= 1 && 10#$2 <= 65535 )) || { warn "Use one host, a valid port and a plain database name."; exit 1; }
+}
+project_ref() {
+  case "$1" in
+    db.*.supabase.co) local ref=${1#db.}; echo "${ref%.supabase.co}" ;;
+    *.pooler.supabase.com) [[ $2 == *.* ]] && echo "${2##*.}" || true ;;
+  esac
+}
+identity() {
+  local host ref
+  host=$(printf '%s' "${1%.}" | tr '[:upper:]' '[:lower:]')
+  ref=$(project_ref "$host" "$4")
+  case "$host" in
+    localhost|127.0.0.1|::1) host=localhost ;;
+    *.pooler.supabase.com) [ -n "$ref" ] || { echo "unknown-pooler/$3"; return; } ;;
+  esac
+  if [ -n "$ref" ]; then echo "supabase/$ref/$3"; else echo "$host:$((10#$2))/$3"; fi
+}
+validate_endpoint "$DST_HOST" "$DST_PORT" "$DST_DB"
+dst_id=$(identity "$DST_HOST" "$DST_PORT" "$DST_DB" "$DST_USER")
+if [ "$DUMP_MODE" = new ]; then
+  validate_endpoint "$SRC_HOST" "$SRC_PORT" "$SRC_DB"
+  src_id=$(identity "$SRC_HOST" "$SRC_PORT" "$SRC_DB" "$SRC_USER")
+elif [ -f "$RUN_DIR/source.id" ]; then
+  src_id=$(cat "$RUN_DIR/source.id")
+else
+  src_id=""
+  warn "Legacy dump: cannot check original database or guarantee original grants."
+fi
+if [ "$src_id" = "$dst_id" ]; then
+  warn "Source and target identify the same database. Aborting."
+  exit 1
+fi
+unset C_PASSWORD
+
+header "Step 3 of 3 · Confirm"
+gum style --border rounded --border-foreground "$MUTED" --padding "0 2" \
+  "$(gum style --bold 'SOURCE')  $SRC_NAME" \
+  "$(gum style --foreground "$MUTED" "        $SRC_DESC")" \
+  "" \
+  "$(gum style --bold 'TARGET')  $DST_NAME" \
+  "$(gum style --foreground "$MUTED" "        $DST_DESC")"
+echo
+warn "All owned application schemas will be dropped, including target-only data."
+warn "Matching auth/storage rows will be replaced. Storage files are not copied."
+info "Use a trusted dump and a separate target. Verify aliases and keep a backup."
+info "Staging requires free disk space for uncompressed SQL."
+info "Missing policy roles will be created as NOLOGIN if authorized."
+gum confirm --default=false --affirmative "Wipe & restore" --negative "Cancel" \
+  "Clone $SRC_NAME → $DST_NAME?" || { info "Cancelled."; exit 1; }
+
+export PGCONNECT_TIMEOUT=15 PGAPPNAME=supatwin
+export PGOPTIONS="-c statement_timeout=0 -c idle_in_transaction_session_timeout=120000"
+DUMP_ATTEMPTS=${DUMP_ATTEMPTS:-2}
+[[ "$DUMP_ATTEMPTS" =~ ^[1-5]$ ]] || { warn "DUMP_ATTEMPTS must be 1–5"; exit 1; }
+TIMESTAMP=$(date +"%Y-%m-%d_%H-%M-%S")
+if [ "$DUMP_MODE" = new ]; then
+  mkdir -p "$DUMP_ROOT"
+  RUN_DIR=$(mktemp -d "$DUMP_ROOT/${DUMP_LABEL}_${TIMESTAMP}.XXXXXX")
+  printf '%s\n' "$src_id" > "$RUN_DIR/source.id"
+fi
+BACKUP_FILE="$RUN_DIR/db.dump"
+LOG_FILE=$(mktemp "$RUN_DIR/run_${TIMESTAMP}.XXXXXX")
+TMP=$(mktemp -d "$RUN_DIR/.stage.XXXXXX")
+STARTED=$SECONDS
+SPIN_FRAMES=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
+C_ACCENT=$'\033[38;5;212m' C_MUTED=$'\033[38;5;244m' C_BOLD=$'\033[1m' C_RESET=$'\033[0m'
+BLOCK_LINES=6
+STEP_PID=""
+
+
+step_log=""
+cleanup() {
+  trap - EXIT
+  trap '' INT TERM HUP
+  set +e
+  printf '\033[?25h'
+  if [ -n "$STEP_PID" ]; then
+    kill -INT -- "-$STEP_PID" 2>/dev/null
+    for ((tick=0; tick<30; tick++)); do
+      kill -0 -- "-$STEP_PID" 2>/dev/null || break
+      sleep 0.1
+    done
+    kill -TERM -- "-$STEP_PID" 2>/dev/null
+    wait "$STEP_PID" 2>/dev/null
+  fi
+  [ -n "$step_log" ] && [ -f "$step_log" ] && cat "$step_log" >> "$LOG_FILE"
+  rm -rf "$TMP"
+}
+cancel() {
+  trap '' INT TERM HUP
+  cleanup
+  warn "Cancelled. Uncommitted target work rolls back on disconnect. Verify if COMMIT had started."
+  info "Log: $LOG_FILE"
+  exit 130
+}
+trap cleanup EXIT
+trap cancel INT TERM HUP
+
+human_size() {
+  awk -v b="$1" 'BEGIN { split("B KB MB GB TB", u); i = 1; while (b >= 1024 && i < 5) { b /= 1024; i++ } printf (i == 1 ? "%d %s" : "%.1f %s"), b, u[i] }'
+}
+
+clock() { printf '%02d:%02d' $(($1 / 60)) $(($1 % 60)); }
+
+fit() {
+  local text=$1 width=$2
+  [ ${#text} -gt "$width" ] && text="${text:0:$((width - 1))}…"
+  printf '%s' "$text"
+}
+
+draw_block() {
+  local title=$1 pattern=$2 step_log=$3 frame=$4 elapsed=$5
+  local cols bar_w=30 bar="" current="" stats size i
+  cols=$(tput cols 2>/dev/null || echo 80)
+
+  current=$(grep -E "$pattern|^retry: " "$step_log" 2>/dev/null | tail -n 1 | sed -E 's/^pg_(dump|restore): //' || true)
+
+  local pos=$((frame % bar_w))
+  for ((i = 0; i < bar_w; i++)); do
+    if [ "$i" -ge "$pos" ] && [ "$i" -lt $((pos + 6)) ]; then bar+="█"; else bar+="░"; fi
+  done
+  bar="${C_ACCENT}${bar}${C_RESET}  working…"
+  stats="⏱  $(clock "$elapsed")"
+  if [ "$DUMP_MODE" = new ] && [ -f "$TMP/db.dump.part" ]; then
+    size=$(wc -c < "$TMP/db.dump.part" 2>/dev/null || echo 0)
+    stats+=" · 📦 $(human_size "$size")"
+  fi
+
+  printf '\r\033[K  %s%s%s %s%s%s\n' "$C_ACCENT" "${SPIN_FRAMES[$((frame % ${#SPIN_FRAMES[@]}))]}" "$C_RESET" "$C_BOLD" "$title" "$C_RESET"
+  printf '\r\033[K  %s\n' "$bar"
+  printf '\r\033[K  %s\n' "$stats"
+  printf '\r\033[K  %s\n' "$(fit "▸ ${current:-starting…}" $((cols - 4)))"
+  tail -n 2 "$step_log" 2>/dev/null | while IFS= read -r line; do
+    printf '\r\033[K    %s%s%s\n' "$C_MUTED" "$(fit "$line" $((cols - 6)))" "$C_RESET"
+  done
+  for ((i = $(tail -n 2 "$step_log" 2>/dev/null | wc -l); i < 2; i++)); do printf '\r\033[K\n'; done
+}
+
+run_step() {
+  local title=$1 pattern=$2 start=$SECONDS frame=0 status=0
+  shift 2
+  step_log="$TMP/current.log"
+  : > "$step_log"
+  echo "=== $title ===" >> "$LOG_FILE"
+  set -m
+  (set +m; "$@") > "$step_log" 2>&1 &
+  STEP_PID=$!
+  set +m
+
+  printf '\033[?25l'
+  while kill -0 "$STEP_PID" 2>/dev/null; do
+    [ "$frame" -gt 0 ] && printf '\033[%dA' "$BLOCK_LINES"
+    draw_block "$title" "$pattern" "$step_log" "$frame" $((SECONDS - start))
+    frame=$((frame + 1))
+    sleep 0.25
+  done
+  wait "$STEP_PID" || status=$?
+  STEP_PID=""
+  [ "$frame" -gt 0 ] && printf '\033[%dA\033[J' "$BLOCK_LINES"
+  printf '\033[?25h'
+
+  cat "$step_log" >> "$LOG_FILE"
+  rm -f "$step_log"
+
+  if [ "$status" -eq 0 ]; then
+    ok "$title ($(clock $((SECONDS - start))))"
+  else
+    warn "$title failed. No further steps will run. Last log lines:"
+    tail -n 15 "$LOG_FILE" | gum style --foreground "$MUTED" --padding "0 4"
+    info "Full log: $LOG_FILE"
+    exit 1
+  fi
+}
+
+MANAGED_SCHEMAS="auth storage realtime _realtime extensions graphql graphql_public vault pgsodium pgsodium_masks pgbouncer net supabase_functions supabase_migrations cron pgtle _analytics _supavisor pgmq repack topology tiger tiger_data dbdev information_schema"
+SKIP_MANAGED_TABLES="schema_migrations migrations buckets_vectors vector_indexes"
+
+toc_filter() {
+  awk -v mode="$1" -v managed="$MANAGED_SCHEMAS" -v skip="$SKIP_MANAGED_TABLES" '
+    BEGIN {
+      split(managed, m, " "); for (i in m) M[m[i]] = 1
+      split(skip, k, " "); for (i in k) K[k[i]] = 1
+      nd = split("MATERIALIZED VIEW DATA|SEQUENCE OWNED BY|PUBLICATION TABLES IN SCHEMA|TABLE DATA|SEQUENCE SET|FK CONSTRAINT|CHECK CONSTRAINT|EVENT TRIGGER|DEFAULT ACL|MATERIALIZED VIEW|ROW SECURITY|FOREIGN TABLE|USER MAPPING|PUBLICATION TABLE|TEXT SEARCH CONFIGURATION|TEXT SEARCH DICTIONARY|TEXT SEARCH PARSER|TEXT SEARCH TEMPLATE|LARGE OBJECT|FOREIGN DATA WRAPPER|OPERATOR CLASS|OPERATOR FAMILY|ACCESS METHOD", D, "|")
+    }
+    /^[0-9]+;/ {
+      rest = $0; sub(/^[0-9]+; [0-9]+ [0-9]+ /, "", rest)
+      desc = ""
+      for (i = 1; i <= nd; i++) if (index(rest, D[i] " ") == 1) { desc = D[i]; break }
+      if (desc == "") { desc = rest; sub(/ .*/, "", desc) }
+      split(substr(rest, length(desc) + 2), f, " "); schema = f[1]; name = f[2]
+      is_managed = (schema in M) || schema ~ /^pg_/
+      if (mode == "managed-data") {
+        if ((desc == "TABLE DATA" || desc == "SEQUENCE SET") && (schema == "auth" || schema == "storage") && !(name in K)) print
+      } else if (schema == "-") {
+        if ((desc == "ACL" && name == "SCHEMA" && !(f[3] in M)) || desc == "EXTENSION" || (desc == "SCHEMA" && name != "public" && !(name in M) && name !~ /^pg_/)) print
+      } else if (!is_managed) print
+    }' "$TMP/toc"
+}
+
+# TARGET's auth/storage can be an older Supabase version: keep only the tables, columns and sequences it has.
+read -r -d '' MANAGED_FILTER_AWK <<'AWK' || true
+BEGIN {
+  n = split(ENVIRON["MANAGED_CATALOG"], lines, "\n")
+  for (i = 1; i <= n; i++) {
+    split(lines[i], f, " ")
+    if (f[1] == "S") SEQ[f[2]] = 1
+    else { TBL[f[2]] = 1; m = split(f[3], cs, ","); for (j = 1; j <= m; j++) COL[f[2], cs[j]] = 1 }
+  }
+}
+mode == "skip" { if ($0 == "\\.") mode = ""; next }
+mode == "copy" {
+  if ($0 == "\\.") { mode = ""; print; next }
+  nf = split($0, v, "\t"); out = ""; first = 1
+  for (i = 1; i <= nf; i++) if (keep[i]) { out = out (first ? "" : "\t") v[i]; first = 0 }
+  print out; next
+}
+/^COPY .* FROM stdin;$/ {
+  tbl = $2; hdr = $0; sub(/^COPY [^ ]+ \(/, "", hdr); sub(/\) FROM stdin;$/, "", hdr)
+  if (!(tbl in TBL)) { print "skipped: " tbl " (not in TARGET)" > "/dev/stderr"; mode = "skip"; next }
+  nc = split(hdr, c, ", "); kept = ""; dropped = ""; split("", keep)
+  for (i = 1; i <= nc; i++) {
+    if ((tbl, c[i]) in COL) { keep[i] = 1; kept = kept (kept == "" ? "" : ", ") c[i] }
+    else dropped = dropped " " c[i]
+  }
+  if (dropped != "") print "skipped: " tbl " column(s)" dropped " (not in TARGET)" > "/dev/stderr"
+  if (kept == "") { mode = "skip"; next }
+  print "COPY " tbl " (" kept ") FROM stdin;"; mode = "copy"; next
+}
+/^SELECT pg_catalog\.setval\('/ {
+  seq = $0; sub(/^SELECT pg_catalog\.setval\('/, "", seq); sub(/'.*/, "", seq)
+  if (!(seq in SEQ)) { print "skipped: sequence " seq " (not in TARGET)" > "/dev/stderr"; next }
+  print > ENVIRON["SEQ_FILE"]; next
+}
+{ print }
+AWK
+
+
+target() {
+  PGPASSWORD="$DST_PASSWORD" psql -X -w -v ON_ERROR_STOP=1 -h "$DST_HOST" -p "$DST_PORT" -U "$DST_USER" -d "$DST_DB" "$@"
+}
+inspect_target() {
+  target -At -F ' ' > "$TMP/catalog" <<'SQL'
+SELECT 'R', rolname FROM pg_roles;
+SELECT CASE c.relkind WHEN 'S' THEN 'S' ELSE 'T' END,
+       quote_ident(n.nspname) || '.' || quote_ident(c.relname),
+       coalesce(string_agg(quote_ident(a.attname), ',')
+                  FILTER (WHERE a.attnum > 0 AND NOT a.attisdropped AND a.attgenerated = ''), '-')
+  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+  LEFT JOIN pg_attribute a ON a.attrelid = c.oid
+ WHERE n.nspname IN ('auth', 'storage') AND c.relkind IN ('r', 'p', 'S')
+ GROUP BY 1, 2;
+WITH RECURSIVE
+  tables AS (
+    SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE c.relkind IN ('r', 'p') AND n.nspname IN ('auth', 'storage')
+  ),
+  deps AS (
+    SELECT conrelid AS child, confrelid AS parent FROM pg_constraint
+     WHERE contype = 'f' AND conrelid <> confrelid
+       AND conrelid IN (SELECT oid FROM tables) AND confrelid IN (SELECT oid FROM tables)
+  ),
+  levels(rel, depth) AS (
+    SELECT oid, 0 FROM tables
+    UNION
+    SELECT d.child, l.depth + 1 FROM deps d JOIN levels l ON d.parent = l.rel WHERE l.depth < 20
+  )
+SELECT 'D', n.nspname || '.' || c.relname, max(depth)
+  FROM levels l JOIN pg_class c ON c.oid = l.rel JOIN pg_namespace n ON n.oid = c.relnamespace
+ GROUP BY 2;
+SQL
+
+}
+order_managed_list() {
+  awk '
+    NR == FNR { if ($1 == "D") D[$2] = $3; next }
+    {
+      rest = $0; sub(/^.* (TABLE DATA|SEQUENCE SET) /, "", rest); split(rest, f, " ")
+      key = f[1] "." f[2]
+      rank = / SEQUENCE SET / ? 99 : ((key in D) ? D[key] : 50)
+      printf "%02d\t%06d\t%s\n", rank, FNR, $0
+    }' "$TMP/depths" "$MANAGED_LIST" | sort | cut -f3- > "$MANAGED_LIST.sorted"
+  mv "$MANAGED_LIST.sorted" "$MANAGED_LIST"
+}
+
+prepare_roles() {
+  # Parse only pg_restore's policy header. Expressions can contain arbitrary SQL.
+  pg_restore -L "$USER_LIST" --schema-only --no-owner --no-privileges -f - "$BACKUP_FILE" |
+    awk '
+      /^CREATE POLICY / {
+        line = substr($0, 15)
+        roles = 0
+        while (length(line)) {
+          sub(/^[ ,]+/, "", line)
+          if (line == "" || line ~ /^;/) break
+          if (!match(line, /^("([^"]|"")*"|[a-zA-Z_][a-zA-Z0-9_.$]*)/)) break
+          token = substr(line, 1, RLENGTH)
+          line = substr(line, RLENGTH + 1)
+          if (token == "USING" || token == "WITH") break
+          if (token == "TO") { roles = 1; continue }
+          if (!roles || token ~ /^(public|PUBLIC|CURRENT_USER|SESSION_USER|CURRENT_ROLE)$/) continue
+          gsub(/^"|"$/, "", token)
+          if (token !~ /^[A-Za-z_][A-Za-z0-9_. -]*$/) {
+            print "Unsupported policy role. Provision it manually." > "/dev/stderr"
+            exit 1
+          }
+          print token
+        }
+      }' | LC_ALL=C sort -u > "$TMP/required"
+  sed -n 's/^R //p' "$TMP/catalog" | LC_ALL=C sort -u > "$TMP/present"
+  LC_ALL=C comm -23 "$TMP/required" "$TMP/present" > "$TMP/missing"
+  : > "$TMP/roles.sql"
+  while IFS= read -r role; do
+    printf 'CREATE ROLE "%s" NOLOGIN;\n' "$role" >> "$TMP/roles.sql"
+  done < "$TMP/missing"
+}
+
+prepare_sql() {
+  pg_restore -l "$BACKUP_FILE" > "$TMP/toc"
+  toc_filter managed-data > "$MANAGED_LIST"
+  toc_filter user > "$USER_LIST"
+  grep -Eq '^[0-9]+; [0-9]+ [0-9]+ TABLE [^ ]+ ' "$USER_LIST" || { echo "No application tables in dump. Reset refused."; return 1; }
+  if [ -s "$MANAGED_LIST" ]; then
+    grep -q '^T ' "$TMP/catalog" || { echo "Missing auth/storage target catalog"; return 1; }
+  fi
+  { echo "#"; grep '^D ' "$TMP/catalog" || true; } > "$TMP/depths"
+  order_managed_list
+  : > "$TMP/sequences.sql"
+  pg_restore -L "$MANAGED_LIST" --data-only --no-owner --no-privileges -f - "$BACKUP_FILE" |
+    SEQ_FILE="$TMP/sequences.sql" MANAGED_CATALOG="$(grep -E '^[ST] ' "$TMP/catalog" || true)" awk "$MANAGED_FILTER_AWK" > "$TMP/managed.sql"
+  pg_restore -L "$USER_LIST" --no-owner -f "$TMP/app.sql" "$BACKUP_FILE"
+  prepare_roles
+  if grep -q '^skipped:' "$step_log"; then
+    echo "Managed schema differs. Review skipped items before proceeding."
+  fi
+}
+build_reset() {
+  local managed_array managed_tables
+  managed_array="{$(echo $MANAGED_SCHEMAS | tr ' ' ,)}"
+  managed_tables="{$(awk '/^COPY (auth|storage)\./ {print $2}' "$TMP/managed.sql" | sort -u | paste -sd, -)}"
+  [[ "$managed_tables" =~ ^\{[a-zA-Z0-9_.,]*\}$ ]] || { echo "Unsupported managed identifier"; return 1; }
+  cat > "$TMP/reset.sql" <<SQL
+\\echo Resetting application schemas
+SET LOCAL lock_timeout = '15s';
+DO \$\$
+DECLARE
+  s text;
+  tables text;
+BEGIN
+  FOR s IN
+    SELECT nspname FROM pg_namespace
+     WHERE pg_has_role(current_user, nspowner, 'USAGE')
+       AND nspname !~ '^pg_'
+       AND nspname <> ALL ('$managed_array'::text[])
+  LOOP
+    RAISE NOTICE 'dropping schema %', s;
+    EXECUTE format('DROP SCHEMA %I CASCADE', s);
+  END LOOP;
+
+  CREATE SCHEMA IF NOT EXISTS public;
+  GRANT USAGE ON SCHEMA public TO PUBLIC;
+  SELECT string_agg(t, ', ') INTO tables
+    FROM unnest('$managed_tables'::text[]) t
+   WHERE to_regclass(t) IS NOT NULL;
+  IF tables IS NOT NULL THEN
+    RAISE NOTICE 'truncating %', tables;
+    EXECUTE 'TRUNCATE TABLE ' || tables;
+  END IF;
+END
+\$\$;
+SQL
+
+  cat >> "$TMP/reset.sql" <<'SQL'
+\echo Restoring auth and storage
+DO $$ BEGIN PERFORM set_config('session_replication_role', 'replica', true);
+EXCEPTION WHEN insufficient_privilege THEN RAISE NOTICE 'Triggers remain enabled'; END $$;
+SQL
+  cat > "$TMP/before-app.sql" <<'SQL'
+DO $$ BEGIN
+  IF current_setting('session_replication_role') = 'replica' THEN
+    PERFORM set_config('session_replication_role','origin',true);
+  END IF;
+END $$;
+\echo Restoring application schema, data and grants
+SQL
+}
+apply_clone() {
+  target -q -1 -f "$TMP/roles.sql" -f "$TMP/reset.sql" -f "$TMP/managed.sql" -f "$TMP/before-app.sql" -f "$TMP/app.sql" -f "$TMP/sequences.sql" -c "SELECT 'Ready to commit' AS progress"
+}
+
+header "Cloning $SRC_NAME → $DST_NAME"
+info "Dump file: $BACKUP_FILE"
+info "Log file:  $LOG_FILE"
+echo
+
+
+MANAGED_LIST="$TMP/managed.list"
+USER_LIST="$TMP/user.list"
+run_step "Checking target and reading its catalog" '^psql:' inspect_target
+dump_source() {
+  local attempt=1 offset=1
+  until PGPASSWORD="$SRC_PASSWORD" pg_dump -w -h "$SRC_HOST" -p "$SRC_PORT" -U "$SRC_USER" -d "$SRC_DB" \
+      -Fc --verbose --no-owner --lock-wait-timeout=30s -f "$TMP/db.dump.part"; do
+    tail -n +"$offset" "$step_log" | grep -Ei 'connection (reset|refused|timed out)|server closed|SSL connection has been closed|could not receive data|timeout expired' >/dev/null || return 1
+    offset=$(( $(wc -l < "$step_log") + 1 ))
+    rm -f "$TMP/db.dump.part"
+    [ "$attempt" -ge "$DUMP_ATTEMPTS" ] && return 1
+    echo "retry: attempt $((attempt + 1))/$DUMP_ATTEMPTS in $((attempt * 15))s (connection dropped)"
+    sleep $((attempt * 15))
+    attempt=$((attempt + 1))
+  done
+  mv "$TMP/db.dump.part" "$BACKUP_FILE"
+}
+
+
+if [ "$DUMP_MODE" = new ]; then
+  run_step "Dumping source ($SRC_NAME)" '^pg_dump: dumping contents of table' dump_source
+fi
+run_step "Checking archive and preparing SQL locally" '^skipped:' prepare_sql
+if grep -q '^skipped:' "$LOG_FILE"; then
+  grep '^skipped:' "$LOG_FILE" | head -20 || true
+  gum confirm --default=false "Continue despite skipped managed data? See log for full list." || exit 1
+fi
+if [ -s "$TMP/missing" ]; then
+  info "Missing policy roles (cluster-wide, NOLOGIN)"
+  cat "$TMP/missing"
+  gum confirm --default=false "Create these roles during restore?" || exit 1
+fi
+build_reset
+run_step "Resetting and restoring in one transaction" '^(Resetting|Restoring|NOTICE|psql|Ready)' apply_clone
+
+echo
+gum style --border rounded --border-foreground "$OK" --padding "0 2" \
+  "$(gum style --bold --foreground "$OK" '🎉 Done')" \
+  "$SRC_NAME → $DST_NAME in $((SECONDS - STARTED))s" \
+  "$(gum style --foreground "$MUTED" "Dump: $BACKUP_FILE ($(du -h "$BACKUP_FILE" | cut -f1 | tr -d ' '))")" \
+  "$(gum style --foreground "$MUTED" "Log:  $LOG_FILE")"
