@@ -30,7 +30,7 @@ supatwin --help | grep -F 'Test dumps'
 mkdir "$box/temp files"
 printf '\n' | TMPDIR="$box/temp files" bash -c "$(cat get.sh)"
 test -z "$(ls -A "$box/temp files")"
-supatwin --version | grep -F 'SupaTwin 0.1.0'
+supatwin --version | grep -F 'SupaTwin 0.1.1'
 mkdir "$box/stub"
 printf '%s\n' '#!/bin/bash' 'if [ "$1" = --version ]; then exit 0; fi' 'echo unexpected' > "$box/stub/git"
 chmod +x "$box/stub/git"
