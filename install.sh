@@ -105,9 +105,7 @@ if [ -e "$bin/supatwin" ] && ! grep -q '^# SupaTwin CLI$' "$bin/supatwin"; then
 fi
 export PATH="$tools/bin:$tools/pgsql/bin:$PATH:/opt/homebrew/bin:/usr/local/bin:/opt/homebrew/opt/libpq/bin:/usr/local/opt/libpq/bin"
 need_pg=no need_gum=no need_utils=no
-for tool in psql pg_dump pg_restore; do
-  "$tool" --version >/dev/null 2>&1 || need_pg=yes
-done
+bash ./supatwin --check-postgres >/dev/null 2>&1 || need_pg=yes
 gum choose --help 2>&1 | grep -- '--label-delimiter' >/dev/null || need_gum=yes
 for tool in awk grep sed clear tput comm sort paste cut tr head tail wc du; do
   have "$tool" || need_utils=yes

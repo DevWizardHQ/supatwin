@@ -18,6 +18,13 @@ if gum choose --help 2>&1 | grep -- '--label-delimiter' >/dev/null &&
 fi
 bash install.sh < "$box/input"
 supatwin doctor
+mkdir "$box/broken wrappers"
+for tool in psql pg_dump pg_restore; do
+  printf '%s\n' '#!/bin/bash' 'echo "service missing" >&2' 'exit 1' > "$box/broken wrappers/$tool"
+  chmod +x "$box/broken wrappers/$tool"
+done
+PATH="$box/broken wrappers:$PATH" supatwin doctor
+printf '\n' | PATH="$box/broken wrappers:$PATH" bash install.sh
 test -d "$HOME/Test dumps"
 supatwin --help | grep -F 'Test dumps'
 mkdir "$box/temp files"

@@ -35,7 +35,7 @@ configure() {
 }
 
 case "${1:-}" in
-  --version|-V) echo "SupaTwin 0.1.0"; exit ;;
+  --version|-V) echo "SupaTwin 0.1.1"; exit ;;
   configure) configure; exit ;;
   -h|--help|help)
     printf '%s\n' "SupaTwin · Clone Supabase Postgres databases" \
@@ -44,14 +44,31 @@ case "${1:-}" in
       "  supatwin doctor     Check tools and paths without connecting" \
       "Dumps: $DUMP_ROOT"
     exit ;;
-  doctor|'') ;;
+  doctor|--check-postgres|'') ;;
   *) echo 'Run supatwin --help for usage.' >&2; exit 2 ;;
 esac
-for tool in gum psql pg_dump pg_restore; do
-  command -v "$tool" >/dev/null || { echo "Missing $tool. Run install.sh again." >&2; exit 1; }
-  if [ "${1:-}" = doctor ]; then "$tool" --version; fi
+select_pg_client() {
+  local tool=$1 candidate version last_error=""
+  while IFS= read -r candidate; do
+    if version=$("$candidate" --version 2>&1); then
+      hash -p "$candidate" "$tool"
+      if [ "$2" = doctor ]; then printf '%s (%s)\n' "$version" "$candidate"; fi
+      return 0
+    fi
+    last_error="$candidate: $version"
+  done < <(type -aP "$tool" 2>/dev/null)
+  printf 'No working %s found. Run install.sh again.\n' "$tool" >&2
+  if [ -n "$last_error" ]; then printf '%s\n' "$last_error" >&2; fi
+  return 1
+}
+
+for tool in psql pg_dump pg_restore; do
+  select_pg_client "$tool" "${1:-}"
 done
+if [ "${1:-}" = --check-postgres ]; then exit 0; fi
+command -v gum >/dev/null || { echo "Missing gum. Run install.sh again." >&2; exit 1; }
 if [ "${1:-}" = doctor ]; then
+  gum --version
   printf 'Profiles: %s\nDumps: %s\n' "$CONN_ROOT" "$DUMP_ROOT"
   [ -d "$DUMP_ROOT" ] && [ -w "$DUMP_ROOT" ] || { echo 'Run supatwin configure.' >&2; exit 1; }
   exit 0
@@ -252,7 +269,13 @@ pick_dump_dir() {
   fi
   RUN_DIR=$(gum choose --header "Choose a dump to import" --label-delimiter "|" \
     --cursor.foreground "$ACCENT" --header.foreground "$ACCENT" "${options[@]}") || return 1
-  pg_restore -l "$RUN_DIR/db.dump" > /dev/null 2>&1 || { warn "$(basename "$RUN_DIR") is not a readable dump"; pause; return 1; }
+  local error
+  if ! error=$(pg_restore -l "$RUN_DIR/db.dump" 2>&1 >/dev/null); then
+    warn "Could not open $(basename "$RUN_DIR") with $(command -v pg_restore)"
+    printf '%s\n' "$error" >&2
+    read -r -p "Press Enter to return to the menu." || exit 130
+    return 1
+  fi
 }
 
 DUMP_MODE=""
