@@ -1,0 +1,8 @@
+*.dump*
+*.log
+*.conf
+.env*
+dumps/
+.stage.*
+connections/
+.DS_Store

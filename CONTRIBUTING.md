@@ -1,0 +1,24 @@
+# Contributing to SupaTwin
+
+Start with a small, reproducible issue. Discuss changes to reset scope, permissions, authentication or supported platforms before implementing them. See the [code of conduct](CODE_OF_CONDUCT.md).
+
+## Develop locally
+
+Fork the repository, create a branch such as `fix/restore-order`, and keep changes compatible with Bash 3.2 on macOS. Use LF endings for shell files. Run `bash install.sh` for the CLI dependencies. Database tests additionally require Python 3 and local PostgreSQL server tools on PATH. Run them as a non-root user on macOS or Linux.
+
+```sh
+bash tests/install.sh
+export PATH="$(pg_config --bindir):$PATH"
+bash tests/postgres.sh
+```
+
+Installer tests use a temporary home. Set TEST_AUTO_INSTALL=1 only on a disposable runner where package installation is allowed. Database tests create a temporary cluster on a private Unix socket, use synthetic rows and scripted menu choices, and stop the cluster on exit. Never supply production credentials.
+
+## Review checklist
+
+- Include a regression test for a bug. Exercise cancellation and rollback for destructive changes.
+- Keep command output, fixtures, screenshots and Git history free of credentials, real project references, database archives and customer data.
+- Explain platform coverage and any untested paths. Document changes to the CLI, archive format or required permissions.
+- Use a Conventional Commit title and open a focused pull request against main. Wait for CI before merging.
+
+See [security reporting](SECURITY.md) for sensitive findings.
