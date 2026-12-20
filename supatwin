@@ -15,6 +15,118 @@ fi
 DUMP_ROOT=${SUPATWIN_DUMPS:-$DUMP_ROOT}
 CONN_ROOT="$config/connections"
 
+VERSION=0.2.0
+releases=https://github.com/DevWizardHQ/supatwin/releases
+installed="$HOME/.local/bin/supatwin"
+mode=ask
+if [ -f "$config/updates" ]; then
+  IFS= read -r mode < "$config/updates" || mode=ask
+fi
+
+set_updates() {
+  local tmp
+  case "$1" in
+    ask|auto|off) ;;
+    *) echo 'Choose ask, auto or off.' >&2; return 2 ;;
+  esac
+  mkdir -p "$config"
+  tmp=$(mktemp "$config/.updates.XXXXXX")
+  printf '%s\n' "$1" > "$tmp"
+  mv -f "$tmp" "$config/updates"
+  echo "Update preference: $1"
+}
+
+latest_release() {
+  local url
+  url=$(curl -q -fsS --proto '=https' --max-time 5 -o /dev/null -w '%{redirect_url}' "$releases/latest") || return 1
+  [[ "$url" == "$releases/tag/v"* ]] || return 1
+  latest=${url##*/v}
+  [[ "$latest" =~ ^(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})$ ]]
+}
+
+is_newer() {
+  local a b c x y z
+  IFS=. read -r a b c <<< "$1"
+  IFS=. read -r x y z <<< "$2"
+  (( a > x || (a == x && (b > y || (b == y && c > z))) ))
+}
+
+replace_cli() (
+  local stage base sum expected previous
+  if ! [[ "$0" -ef "$installed" && ! -L "$installed" ]]; then
+    echo 'Run the installed supatwin command to change versions.' >&2
+    return 1
+  fi
+  stage=$(mktemp -d "$HOME/.local/bin/.update.XXXXXX") || return 1
+  trap 'rm -rf "$stage"' EXIT
+  if [ "$1" = rollback ]; then
+    previous="$installed.previous"
+    if [ ! -f "$previous" ] || [ -L "$previous" ] || ! grep -qx '# SupaTwin CLI' "$previous"; then
+      echo 'No previous installation is available.' >&2
+      return 1
+    fi
+    bash -n "$previous" && mv -f "$previous" "$installed" || return 1
+    echo 'Restored previous installation.'
+    return 0
+  fi
+  base="$releases/download/v$1"
+  for file in SHA256SUMS supatwin; do
+    curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 30 --max-filesize 2097152 \
+      -o "$stage/$file" "$base/$file" || return 1
+  done
+  expected=$(awk '$2=="supatwin" {print $1}' "$stage/SHA256SUMS") || return 1
+  if command -v sha256sum >/dev/null; then
+    sum=$(sha256sum < "$stage/supatwin") || return 1
+  else
+    sum=$(shasum -a 256 < "$stage/supatwin") || return 1
+  fi
+  if ! [[ "$expected" =~ ^[a-f0-9]{64}$ && "${sum%% *}" = "$expected" ]]; then
+    echo 'Update checksum mismatch. Keeping current installation.' >&2
+    return 1
+  fi
+  bash -n "$stage/supatwin" && [ "$(bash "$stage/supatwin" --version)" = "SupaTwin $1" ] || {
+    echo 'Unexpected version in downloaded CLI.' >&2
+    return 1
+  }
+  chmod 755 "$stage/supatwin" &&
+    cp -p "$installed" "$stage/previous" &&
+    mv -f "$stage/previous" "$installed.previous" &&
+    mv -f "$stage/supatwin" "$installed" || return 1
+  echo "Installed SupaTwin $1"
+)
+
+update_cli() {
+  local latest answer
+  if ! latest_release; then
+    echo 'Could not check GitHub for updates. Keeping current installation.' >&2
+    return 1
+  fi
+  if ! is_newer "$latest" "$VERSION"; then
+    if [ "$1" != startup ]; then echo "SupaTwin $VERSION is up to date."; fi
+    return 0
+  fi
+  echo "SupaTwin $latest is available (installed $VERSION)."
+  if [ "$1" = --check ]; then return 0; fi
+  if [ "$1" != startup ] || [ "$mode" != auto ]; then
+    read -r -p "Install v$latest now? [y/N] " answer || return 0
+    case "${answer%$'\r'}" in y|Y|yes|Yes) ;; *) return 0 ;; esac
+  fi
+  replace_cli "$latest" || return 1
+  if [ "$1" = startup ]; then exec bash "$installed"; fi
+}
+
+startup_check() {
+  local now last=0
+  [[ "$mode" != off && "$0" -ef "$installed" ]] || return 0
+  now=$(date +%s) || return 0
+  if [ -f "$config/last-check" ]; then
+    IFS= read -r last < "$config/last-check" || last=0
+  fi
+  if [[ "$last" =~ ^[1-9][0-9]{0,11}$ ]] && (( now >= last && now - last < 86400 )); then return 0; fi
+  mkdir -p "$config" && printf '%s\n' "$now" > "$config/last-check" || return 0
+  update_cli startup || echo 'Continuing with the installed version.' >&2
+}
+
 configure() {
   local answer tmp
   printf 'Folder for Supabase dumps [%s]: ' "$DUMP_ROOT"
@@ -35,18 +147,43 @@ configure() {
 }
 
 case "${1:-}" in
-  --version|-V) echo "SupaTwin 0.1.1"; exit ;;
-  configure) configure; exit ;;
+  --version|-V) echo "SupaTwin $VERSION"; exit ;;
+  configure)
+    if [ "${2:-}" = --updates ] && [ "$#" = 3 ]; then
+      set_updates "$3"
+    elif [ "$#" = 1 ]; then
+      configure
+      if [ -t 0 ]; then
+        read -r -p "Daily updates (ask/auto/off) [$mode]: " choice || exit 130
+        choice=${choice%$'\r'}
+        set_updates "${choice:-$mode}"
+      fi
+    else
+      echo 'Usage: supatwin configure [--updates ask|auto|off]' >&2; exit 2
+    fi
+    exit ;;
+  update)
+    [ "$#" -le 2 ] || exit 2
+    case "${2:-}" in
+      --rollback) replace_cli rollback ;;
+      --check|'') update_cli "${2:-manual}" ;;
+      *) echo 'Usage: supatwin update [--check|--rollback]' >&2; exit 2 ;;
+    esac
+    exit ;;
+
   -h|--help|help)
     printf '%s\n' "SupaTwin · Clone Supabase Postgres databases" \
       "  supatwin            Take a new dump or restore a trusted archive" \
       "  supatwin configure  Choose a dumps folder" \
+      "  supatwin configure --updates ask|auto|off  Daily checks ($mode)" \
+      "  supatwin update [--check|--rollback]       Update, check or restore" \
       "  supatwin doctor     Check tools and paths without connecting" \
       "Dumps: $DUMP_ROOT"
     exit ;;
   doctor|--check-postgres|'') ;;
   *) echo 'Run supatwin --help for usage.' >&2; exit 2 ;;
 esac
+if [ "$#" = 0 ] && [ -t 0 ]; then startup_check; fi
 select_pg_client() {
   local tool=$1 candidate version last_error=""
   while IFS= read -r candidate; do

@@ -8,6 +8,7 @@ Fork the repository, create a branch such as `fix/restore-order`, and keep chang
 
 ```sh
 bash tests/install.sh
+bash tests/update.sh
 export PATH="$(pg_config --bindir):$PATH"
 bash tests/postgres.sh
 ```
@@ -25,4 +26,4 @@ See [security reporting](SECURITY.md) for sensitive findings.
 
 ## Updating the one-command installers
 
-Use the exact version tag as the entire GitHub release title (e.g. `v0.1.0`). Put release notes in the body. Publish and verify the release first. Update the version, full commit and archive SHA-256 in both `get.sh` and `get.ps1` together with the expected version in `tests/install.sh`. The Bash fallback uses the tar.gz asset and PowerShell uses the ZIP. Installer tests require network access to the public release.
+Use the exact version tag as the entire GitHub release title (e.g. `v0.1.0`). Put release notes in the body. Publish the standalone executable as `supatwin` alongside the archives and include all three files in `SHA256SUMS`. Verify the release before updating the installers. Update the version, full commit and archive SHA-256 in both `get.sh` and `get.ps1` together with the expected version in `tests/install.sh`. The Bash fallback uses the tar.gz asset and PowerShell uses the ZIP. Installer tests require network access to the public release.

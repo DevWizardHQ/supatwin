@@ -49,6 +49,23 @@ supatwin configure    # Change the dump folder
 supatwin --help
 ```
 
+## Update SupaTwin
+
+If you have v0.1.x, rerun the one-command installer once to get the updater. Press Enter to keep the current dumps folder. From v0.2.0 onward, use these commands.
+
+| Command | Behavior |
+| --- | --- |
+| `supatwin update --check` | Show whether GitHub has a newer stable version. |
+| `supatwin update` | Ask before downloading and installing the latest CLI. |
+| `supatwin update --rollback` | Restore the previous executable once, without a network connection. |
+| `supatwin configure --updates ask` | Check on interactive launch at most once every 24 hours and ask before installing. This is the default. |
+| `supatwin configure --updates auto` | Install verified updates automatically during the daily launch check. |
+| `supatwin configure --updates off` | Disable startup checks. Manual updates remain available. |
+
+Startup checks contact GitHub before opening the menu. They send no database credentials or dump contents. Offline checks time out after five seconds and the menu remains usable. There is no background service.
+
+The updater checks the CLI against the SHA-256 digest published with the release, checks its syntax and version, and replaces only the executable. It keeps one previous copy in `~/.local/bin/supatwin.previous`. Rollback to v0.1.x also restores its older command set. To stay on a previous version, turn off automatic checks before rollback. Rerun the installer to repair dependencies or the Windows launcher.
+
 ## Clone a database
 
 1. In the Supabase dashboard, open **Connect** for each project. Prefer a direct database connection or the session pooler. Use the database password. API keys are not database credentials.
@@ -77,7 +94,7 @@ SupaTwin is independent of Supabase. It targets Supabase-style schemas and does 
 - Ctrl+C requests cancellation. Reset and restore share one transaction. If the connection fails during commit, inspect the target before retrying. PostgreSQL sequence updates and external trigger effects may survive rollback.
 - If the target disallows disabling triggers, triggers run during managed data import. If a schema or lock error occurs, inspect the log before retrying. Large restores can exceed the server's lock budget.
 - Use a pg_dump version at least as new as the source. Restore into a compatible target. Distribution defaults can lag behind hosted PostgreSQL versions.
-- To update, run the installer from the next release. To uninstall, remove `~/.local/bin/supatwin`, the optional `supatwin.cmd` launcher and `~/.local/share/supatwin`. Remove profiles or backups separately only if you no longer need them.
+- To uninstall, remove the optional rollback copy, `~/.local/bin/supatwin`, the optional `supatwin.cmd` launcher and `~/.local/share/supatwin`. Remove profiles or backups separately only if you no longer need them.
 
 ## Community
 

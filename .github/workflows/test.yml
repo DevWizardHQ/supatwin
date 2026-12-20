@@ -22,7 +22,9 @@ jobs:
         env:
           TEST_AUTO_INSTALL: '1'
           HOMEBREW_NO_AUTO_UPDATE: '1'
-        run: bash tests/install.sh
+        run: |
+          bash tests/install.sh
+          bash tests/update.sh
       - name: Install through PowerShell and run the CMD launcher
         if: runner.os == 'Windows'
         shell: pwsh
