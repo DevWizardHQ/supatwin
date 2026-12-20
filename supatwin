@@ -500,6 +500,7 @@ BEGIN {
     else { TBL[f[2]] = 1; m = split(f[3], cs, ","); for (j = 1; j <= m; j++) COL[f[2], cs[j]] = 1 }
   }
 }
+{ sub(/\r$/, "") }
 mode == "skip" { if ($0 == "\\.") mode = ""; next }
 mode == "copy" {
   if ($0 == "\\.") { mode = ""; print; next }
@@ -532,7 +533,7 @@ target() {
   PGPASSWORD="$DST_PASSWORD" psql -X -w -v ON_ERROR_STOP=1 -h "$DST_HOST" -p "$DST_PORT" -U "$DST_USER" -d "$DST_DB" "$@"
 }
 inspect_target() {
-  target -At -F ' ' > "$TMP/catalog" <<'SQL'
+  target -At -F ' ' <<'SQL' | tr -d '\r' > "$TMP/catalog"
 SELECT 'R', rolname FROM pg_roles;
 SELECT CASE c.relkind WHEN 'S' THEN 'S' ELSE 'T' END,
        quote_ident(n.nspname) || '.' || quote_ident(c.relname),

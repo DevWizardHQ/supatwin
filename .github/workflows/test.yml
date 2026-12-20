@@ -23,11 +23,17 @@ jobs:
           TEST_AUTO_INSTALL: '1'
           HOMEBREW_NO_AUTO_UPDATE: '1'
         run: bash tests/install.sh
-      - name: Check PowerShell bootstrap syntax
+      - name: Install through PowerShell and run the CMD launcher
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $null = [scriptblock]::Create((Get-Content ./install.ps1 -Raw))
+          $env:HOME = $HOME
+          @("y", "", "y") | powershell.exe -NoProfile -File .\install.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'PowerShell install failed' }
+          & "$HOME\.local\bin\supatwin.cmd" doctor
+          if ($LASTEXITCODE -ne 0) { throw 'Doctor failed' }
+          $version = & "$HOME\.local\bin\supatwin.cmd" --version
+          if ($version -notmatch '^SupaTwin [0-9]') { throw 'Version check failed' }
   postgres:
     runs-on: ubuntu-latest
     timeout-minutes: 8

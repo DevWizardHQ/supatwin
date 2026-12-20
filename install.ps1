@@ -19,6 +19,7 @@ if (!$bash) {
     $bash = Find-GitBash
     if (!$bash) { throw 'Open Git Bash in this folder and run bash install.sh.' }
 }
+$env:HOME = $HOME
 Push-Location $PSScriptRoot
 try {
     & $bash -c 'export PATH=/usr/bin:$PATH; bash ./install.sh'
