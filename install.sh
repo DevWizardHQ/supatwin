@@ -75,7 +75,7 @@ portable_gum() {
   esac
   if [ "$os" = Windows ]; then
     fetch "https://github.com/charmbracelet/gum/releases/download/v2.0.2/$stem.zip" "$stage/gum.zip" "$digest"
-    unzip -qo "$stage/gum.zip" "$stem/gum.exe" -d "$stage"
+    extract_windows "$stage/gum.zip" "$stage" "$stem/gum.exe"
     install -m 755 "$stage/$stem/gum.exe" "$tools/bin/gum.exe"
   else
     fetch "https://github.com/charmbracelet/gum/releases/download/v2.0.2/$stem.tar.gz" "$stage/gum.tgz" "$digest"
@@ -83,11 +83,19 @@ portable_gum() {
     install -m 755 "$stage/$stem/gum" "$tools/bin/gum"
   fi
 }
+extract_windows() {
+  local archive=$1 destination=$2
+  shift 2
+  local tar_exe
+  tar_exe="$(cygpath -u "$WINDIR")/System32/tar.exe"
+  [ -x "$tar_exe" ] || die 'Windows tar.exe is required. Use Windows 10 1803 or newer.'
+  "$tar_exe" -xf "$(cygpath -w "$archive")" -C "$(cygpath -w "$destination")" "$@"
+}
 windows_packages() {
   [ "$arch" = x86_64 ] || die 'Use x64 Git Bash or WSL 2.'
   if [ "$need_pg" = yes ]; then
     fetch https://get.enterprisedb.com/postgresql/postgresql-18.7-1-windows-x64-binaries.zip "$stage/postgres.zip" ead0bbc27fb678fa24dcf86b738981323042abd073c744103bf7f3aed23f9a33
-    unzip -qo "$stage/postgres.zip" 'pgsql/bin/*' 'pgsql/lib/*' 'pgsql/share/*' -d "$tools"
+    extract_windows "$stage/postgres.zip" "$tools" pgsql/bin pgsql/lib pgsql/share
   fi
 }
 echo "SupaTwin · $os $arch"
