@@ -38,10 +38,16 @@ echo 'invalid  supatwin' > "$FIXTURES/SHA256SUMS"
 if printf 'y\n' | supatwin update; then exit 1; fi
 cmp supatwin "$bin/supatwin"
 test ! -e "$bin/supatwin.previous"
-(
-  cd "$FIXTURES"
-  if command -v sha256sum >/dev/null; then sha256sum supatwin; else shasum -a 256 supatwin; fi > SHA256SUMS
-)
+write_manifest() {
+  local digest
+  if command -v sha256sum >/dev/null; then
+    digest=$(sha256sum < "$FIXTURES/supatwin")
+  else
+    digest=$(shasum -a 256 < "$FIXTURES/supatwin")
+  fi
+  printf '%s  supatwin\r\n' "${digest%% *}" > "$FIXTURES/SHA256SUMS"
+}
+write_manifest
 printf 'yes\n' | supatwin update
 supatwin --version | grep '0.10.0'
 OFFLINE=1 supatwin update --rollback
@@ -55,10 +61,7 @@ sed -e '/^select_pg_client() {/i\
 exit 0
 ' "$FIXTURES/supatwin" > "$FIXTURES/next"
 mv "$FIXTURES/next" "$FIXTURES/supatwin"
-(
-  cd "$FIXTURES"
-  if command -v sha256sum >/dev/null; then sha256sum supatwin; else shasum -a 256 supatwin; fi > SHA256SUMS
-)
+write_manifest
 : > "$FIXTURES/requests"
 supatwin configure --updates off
 supatwin

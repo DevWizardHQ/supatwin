@@ -74,13 +74,14 @@ replace_cli() (
     curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 30 --max-filesize 2097152 \
       -o "$stage/$file" "$base/$file" || return 1
   done
-  expected=$(awk '$2=="supatwin" {print $1}' "$stage/SHA256SUMS") || return 1
+  expected=$(awk '{sub(/\r$/, "")} $2=="supatwin" {print $1}' "$stage/SHA256SUMS") || return 1
   if command -v sha256sum >/dev/null; then
     sum=$(sha256sum < "$stage/supatwin") || return 1
   else
     sum=$(shasum -a 256 < "$stage/supatwin") || return 1
   fi
   if ! [[ "$expected" =~ ^[a-f0-9]{64}$ && "${sum%% *}" = "$expected" ]]; then
+    printf 'Expected SHA-256 %.64s, got %.64s\n' "$expected" "${sum%% *}" >&2
     echo 'Update checksum mismatch. Keeping current installation.' >&2
     return 1
   fi
