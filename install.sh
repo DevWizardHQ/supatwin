@@ -15,6 +15,7 @@ have() { command -v "$1" >/dev/null; }
 confirm() {
   local reply
   read -r -p "$1 [Y/n] " reply || exit 130
+  reply=${reply%$'\r'}
   case "$reply" in ''|y|Y|yes|Yes) return 0 ;; *) return 1 ;; esac
 }
 fetch() {

@@ -19,6 +19,7 @@ configure() {
   local answer tmp
   printf 'Folder for Supabase dumps [%s]: ' "$DUMP_ROOT"
   IFS= read -r answer || exit 130
+  answer=${answer%$'\r'}
   answer=${answer:-$DUMP_ROOT}
   case "$answer" in
     '~/'*) answer="$HOME/${answer:2}" ;;
