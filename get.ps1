@@ -1,8 +1,8 @@
 & {
     $ErrorActionPreference = 'Stop'
-    $version = '0.2.0'
-    $commit = '8140b092a92d6e9bbe561ea8f770be3e28400081'
-    $digest = '65aed3b6b48e1d5db7008ce59e631ac9db656e958a08a5ed4b819d5fe345cc28'
+    $version = '0.2.1'
+    $commit = '52f30fc2b9acb4b3164e61ad297f64444f8edf09'
+    $digest = '880da78ca5e043386a109186d3c86f6901b2763e0521fda734e6b5c8e1f9075e'
     $repo = 'https://github.com/DevWizardHQ/supatwin'
     $work = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
     $src = Join-Path $work "supatwin-$version"
